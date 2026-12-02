@@ -59,7 +59,7 @@ gh attestation verify firn-v0.5.5-linux-amd64.tar.gz --repo rahulkj/firn
 </tbody></table></div>
 <p>Release notes are cut verbatim from the matching <code>## vX.Y.Z</code> section of <code>CHANGELOG.md</code> — missing section ⇒ the release workflow refuses to run. Idempotent: re-running re-uploads assets with <code>--clobber</code>.</p>
 
-<h2>Unreleased — 2026-12-01</h2>
+<h2>v0.6.0 — 2026-12-01</h2>
 <p><strong>Breaking change (durability posture).</strong> Group commit is now the shipped default: <code>-flush-window</code> defaults to <code>2ms</code> (group commit on); <code>-flush-window=0</code> opts out to the previous fsync-per-append default; <code>-max-batch-bytes</code> defaults to 1 MiB whenever a window is active; <code>-internal-flush-window</code> stays opt-in. Measured: durable produce ~**192k msg/s** via the default windowed path vs ~**350 msg/s** via the fsync-per-append opt-out (Apple M3 Pro, 2026-12-01; see <code>bench/baseline.md</code>). Invariants unchanged (ADR-003/ADR-014); mandatory storage review of the default flip pending.
 <p><strong>Observability (ADR-018).</strong> Per-stage pipeline latency metrics wired: <code>firn_integration_op_seconds{component="pipeline", op="stage:<stage>"}</code> observes every executed stage (drops/unrouted/errors included); see ADR-018 implementation notes (2026-12-01).</p>
 <p><strong>Security (ADR-021, opt-in).</strong> Encryption at rest: <code>-encryption-key-file</code> encrypts partition/internal log segment frames with AES-256-GCM (per-frame random nonce, stdlib-only); wrong key/tamper/missing key fail closed. Plaintext default unchanged. Mandatory storage review pending before merge.
