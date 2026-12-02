@@ -44,7 +44,7 @@ func TestEncryptionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	defer l2.Close()
+	defer func() { _ = l2.Close() }()
 	got, err := l2.Fetch(0, 10)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
@@ -148,7 +148,7 @@ func TestEncryptionReadRangeReturnsPlaintext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	l.Append([]byte("k"), []byte("plaintext-value"))
 	raw, err := l.ReadRange(0, 0)
 	if err != nil {
@@ -181,7 +181,7 @@ func TestEncryptionCompactRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	defer l2.Close()
+	defer func() { _ = l2.Close() }()
 	got, err := l2.Fetch(0, 10)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
