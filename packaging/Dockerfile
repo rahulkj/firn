@@ -2,13 +2,15 @@
 # release ships (CGO_ENABLED=0, -trimpath, stripped) — no libc dependency.
 # Build:  docker build -t ghcr.io/rahulkj/firn -f packaging/Dockerfile .
 # Run:    docker run --rm -p 9460:9460 -p 9461:9461 -v firn-data:/var/lib/firn ghcr.io/rahulkj/firn
-FROM golang:1.27-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+ARG TARGETOS
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /out/firnd ./cmd/firnd \
- && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /out/firn-cli ./cmd/firn-cli
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w" -o /out/firnd ./cmd/firnd \
+ && CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w" -o /out/firn-cli ./cmd/firn-cli
 
 FROM alpine:3.21
 LABEL org.opencontainers.image.title="firn" \
