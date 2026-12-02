@@ -68,7 +68,7 @@ Mixed old/new clusters are **unsupported**: rolling upgrade is not safe for the 
 
 **D-010 — Distribution hardening.** Releases carry: SPDX SBOM (via `syft` in CI), cosign-signed tarballs (`cosign sign-blob`), `grype` fail-on-critical gate, and a `SHA256SUMS` with SLSA-style attestation line. These are CI-side artifacts; no runtime dependency added to the shipped binary.
 
-**D-011 — Encryption at rest is explicitly deferred**, not included. It needs its own threat model (KMS vs local passphrase vs HSM; performance on the fsync path; key distribution for federation) and belongs in ADR-012. This ADR gets you **without-kms** defense-in-depth, not FIPS.
+**D-011 — Encryption at rest (shipped 2026-12-01, opt-in).** Segment frames for partition logs and broker-owned internal FileLogs can be encrypted at rest with AES-256-GCM (per-frame random nonce, stdlib-only) via `-encryption-key-file` (32-byte key; hex or raw). Threat model, format, fail-closed behavior, and limits are in **ADR-021**. Out of scope for ADR-021: KMS/HSM envelope encryption, automated key rotation/re-encryption, topics.json/quorum metadata encryption, record-size padding, FIPS-validated modules.
 
 ## Consequences
 
@@ -82,7 +82,7 @@ Mixed old/new clusters are **unsupported**: rolling upgrade is not safe for the 
 ## Non-goals
 
 - Multi-tenancy (hard per-topic ACL, tenant isolation) — later ADR if requested.
-- Encryption at rest (D-011); FIPS-validated crypto; HSM-backed keys.
+- Encryption at rest: opt-in via `-encryption-key-file` (AES-256-GCM per frame, ADR-021). KMS/HSM envelope encryption, automated key rotation/re-encryption, and topics.json/quorum metadata encryption remain deferred; FIPS-validated crypto modules are not a goal.
 - Intrusion detection, WAF, SIEM integration, IDS alert wiring — logs are ours, monitor is yours.
 - Secret rotation UI. Keys rotate by operator (delete/create); UI is unchanged.
 - Airgapped/offline distribution of keys — registry is whatever operator does out of band.

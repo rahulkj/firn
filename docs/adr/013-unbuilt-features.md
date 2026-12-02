@@ -29,7 +29,7 @@ ADR-001, ADR-002, ADR-007, ADR-008 all referenced a "Go SDK" (then Python). None
 
 ### Security / compliance
 
-- [ ] **Encryption at rest** (KMS or passphrase) — files are `0600`/`0700`; OS permissions only. Needs its own threat model (KMS vs local passphrase vs HSM), performance on the fsync path, federation key distribution — its own ADR.
+- [x] **Encryption at rest** (local key file, opt-in) — **shipped 2026-12-01** (ADR-021). AES-256-GCM per segment frame; `-encryption-key-file` (32-byte hex/raw key). Files are still `0600`/`0700`. Remaining follow-ups: KMS/HSM envelope encryption, automated key rotation/re-encryption, topics.json/quorum metadata encryption, record-size padding.
 - [ ] **Multi-tenancy / per-topic ACLs** — ADR-011 non-goal. Would land as `topic:read|write|admin` scopes per key, not per cluster. Not scheduled.
 - [x] **Browser-native auth for `/ui/`** — **delivered 2026-11-13** (plan 005 slice 7). `POST /ui/session` exchanges a bearer (or existing session) for an HttpOnly, SameSite=Strict `Path=/ui/` cookie (12h TTL, `Secure` on TLS); `/ui/*` accepts bearer or cookie; `DELETE /ui/session` revokes; revoke-on-key-revoke. Proxy-with-pinned-viewer-key remains a valid alternative for multi-user deployments.
 - [ ] Automatic audit log rotation — **rejected by design** (ADR-011 D-007 shipped operator-driven rotation); recorded here only so the register is complete.
@@ -40,14 +40,14 @@ ADR-001, ADR-002, ADR-007, ADR-008 all referenced a "Go SDK" (then Python). None
 - Exactly-once / transactions.
 - Cross-cluster consumer-group offset sync.
 - Push federation (inbound).
-- 50k msg/s on fsync-per-append storage (ADR-005 amended — bar retired honestly).
+- 50k msg/s on fsync-per-append storage (ADR-005 amended — bar retired honestly); since 2026-12-01 the shipped default is group-commit windowed (`-flush-window=2ms`, ~192k msg/s), still aspirational against the ~1M msg/s class.
 
 ## Plan (priority order)
 
 1. **Slice A — Go SDK** (`sdk/firngo`): connect (TLS or `-dev`), Produce with key routing, Fetch with partition fan-out, SyncPull (subscriber with rebalance-aware partitioning), offset commit. In-process integration tests (bufconn) + example in `docs/developer.md`. No new dependencies beyond `google.golang.org/grpc` (already in tree).
 2. **Slice B — `firn archive export`** (`firn-cli archive export --topic t --out dump.jsonl`): topic + offsets dump, no storage semantics change (read-only path via gRPC Fetch). Import deliberated separately.
 3. **Slice C — Browser session auth for `/ui/`**: `POST /ui/session` with bearer → HttpOnly cookie (SameSite=Strict, Secure); `/ui/*` accepts cookie; expiry 12h; audit on grant/revoke. **Delivered 2026-11-13** (plan 005 slice 7).
-4. **Future slices** (each its own ADR + storage review): format version byte; S3 tier; encryption at rest; import half of archive CLI; Python/Java/.NET SDKs if demand materializes.
+4. **Future slices** (each its own ADR + storage review): format version byte; S3 tier; KMS/HSM envelope encryption + key rotation (building on ADR-021); import half of archive CLI; Python/Java/.NET SDKs if demand materializes.
 
 ## Implementation notes
 

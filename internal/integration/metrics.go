@@ -53,6 +53,10 @@ func NewMetrics(component string) *Metrics {
 	return m
 }
 
+// Gather returns the collector's registry so callers (and tests) can collect
+// the current metric snapshot without going through the HTTP handler.
+func (m *Metrics) Gather() prometheus.Gatherer { return m.registry }
+
 // Handler exposes /metrics on a private listener.
 func (m *Metrics) Handler() http.Handler {
 	mux := http.NewServeMux()

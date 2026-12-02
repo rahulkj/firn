@@ -57,7 +57,7 @@ func (l *FileLog) Compact() error {
 	for _, seg := range l.segments {
 		pos := int64(0)
 		for pos < seg.writePos {
-			rec, raw, ok, err := readFrameAt(seg.file, pos)
+			rec, _, diskN, ok, err := readFrameAt(seg.file, pos, l.dec())
 			if err != nil {
 				return fmt.Errorf("firn/log: compact scan %s: %w", seg.path, err)
 			}
@@ -65,7 +65,7 @@ func (l *FileLog) Compact() error {
 				return fmt.Errorf("firn/log: compact scan %s at %d: corrupt frame", seg.path, pos)
 			}
 			all = append(all, elem{offset: rec.Offset, ts: rec.Ts, key: rec.Key, value: rec.Value})
-			pos += int64(len(raw))
+			pos += diskN
 		}
 	}
 
@@ -88,7 +88,11 @@ func (l *FileLog) Compact() error {
 	if err := os.RemoveAll(compactDir); err != nil {
 		return fmt.Errorf("firn/log: remove stale %s: %w", compactDir, err)
 	}
-	nf, err := Open(compactDir, WithSyncOnAppend(true), WithMaxSegmentBytes(l.maxSegmentBytes))
+	compactOpts := []Option{WithSyncOnAppend(true), WithMaxSegmentBytes(l.maxSegmentBytes)}
+	if len(l.encKey) > 0 {
+		compactOpts = append(compactOpts, WithEncryptionKey(l.encKey))
+	}
+	nf, err := Open(compactDir, compactOpts...)
 	if err != nil {
 		return fmt.Errorf("firn/log: create %s: %w", compactDir, err)
 	}
@@ -131,13 +135,22 @@ func (l *FileLog) Compact() error {
 	}
 
 	// Reopen the rewritten log and adopt its state.
-	nl, err := Open(l.dir, WithSyncOnAppend(l.syncOnAppend), WithMaxSegmentBytes(l.maxSegmentBytes))
+	reopenOpts := []Option{WithSyncOnAppend(l.syncOnAppend), WithMaxSegmentBytes(l.maxSegmentBytes)}
+	if len(l.encKey) > 0 {
+		reopenOpts = append(reopenOpts, WithEncryptionKey(l.encKey))
+	}
+	if l.flushWindow > 0 {
+		reopenOpts = append(reopenOpts, WithFlushWindow(l.flushWindow), WithMaxBatchBytes(l.maxBatchBytes))
+	}
+	nl, err := Open(l.dir, reopenOpts...)
 	if err != nil {
 		return fmt.Errorf("firn/log: reopen after compact %s: %w", l.dir, err)
 	}
 	l.segments = nl.segments
 	l.hwm = nl.hwm
 	l.visibleHWM = nl.visibleHWM
+	l.codec = nl.codec
+	l.encKey = nl.encKey
 	return nil
 }
 

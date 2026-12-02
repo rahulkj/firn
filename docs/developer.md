@@ -11,7 +11,7 @@ How application teams publish, consume, and integrate with Firn from their own s
 | **topic** | Named log with `N` partitions; either `stream` (replay by offset) or `queue` (ack/redeliver/DLQ) |
 | **partition** | Independent append-only log inside a topic; ordering is per-partition |
 | **offset** | Monotonic record index per partition; never reused; commits advance forward |
-| **record** | `key` + `value` bytes, CRC-protected, fsync'd before `Produce` returns |
+| **record** | `key` + `value` bytes, CRC-protected, fsync'd as part of the group-commit window before `Produce` returns — default via `-flush-window=2ms`; `-flush-window=0` opts out to a per-append fsync |
 | **consumer group** | Named set of consumers load-balanced across partitions; commit offsets per partition |
 | **high watermark (HWM)** | Next offset to be assigned; fetches never return records at or above it |
 | **DLQ** | Dead-letter queue for messages that exhaust `maxDeliveries = 3` |

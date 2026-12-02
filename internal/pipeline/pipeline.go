@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/rahulkj/firn/internal/integration"
 )
 
 // Record is the normalized envelope the stages operate on.
@@ -128,6 +130,12 @@ type Config struct {
 	DLQ     string             `json:"dlq"` // dead-letter topic (optional; strongly recommended)
 	// OnError default for stages without explicit on_error: dlq (default) | fail
 	OnError string `json:"on_error"`
+
+	// Metrics receives per-stage latency observations when the runner supplies
+	// one (ADR-018 required observability; plan 009 slice 3 follow-up). Not
+	// config-facing (json:"-"); the Runner wires it from its own Metrics. nil
+	// keeps Process free of metrics wiring (dry-run, tests).
+	Metrics *integration.Metrics `json:"-"`
 }
 
 // LoadConfig reads and validates the JSON config at path.

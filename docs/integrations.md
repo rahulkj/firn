@@ -396,7 +396,7 @@ All three binaries accept `-metrics-addr 127.0.0.1:PORT` serving `/metrics`:
 - `firn_integration_records_in_total{component,route,source,result}`
 - `firn_integration_records_produced_total{component,route,output,result}`
 - `firn_integration_dlq_total{component,route,stage}`
-- `firn_integration_op_seconds{component,op}`
+- `firn_integration_op_seconds{component,op}` — op ∈ {`produce`, `stage:<stage>`}: produce round-trip latency (topic outputs) and per-stage latency for pipeline stages (`stage:<stage>` = `stages[<i>]:<type>`, observed on every stage exit path incl. drops/unrouted/errors).
 - `firn_egress_lag_records{route,topic,partition}` (egress only; committed → scanned HWM, capped at 10k per partition, refreshed every 15s)
 - `firn_integration_connections_active{component,listener}` (ingest only)
 

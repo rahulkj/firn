@@ -138,7 +138,7 @@ Two+ Firn clusters can replicate topics and queues between them over mTLS + a fe
 11. [ADR-011 Secure-by-default mode](docs/adr/011-secure-mode.md)
 12. **[ADR-012 Architecture — components & deployment topologies](docs/adr/012-architecture.md)** — start here for the system map (standalone, HA cluster, active/passive and active/active federation)
 13. [ADR-013 Unbuilt features](docs/adr/013-unbuilt-features.md)
-14. [ADR-014 (proposed) Group commit / flush window](docs/adr/014-group-commit.md) — batching appends into one fsync; not accepted, no code yet
+14. [ADR-014 (accepted; delivered; now default) Group commit / flush window](docs/adr/014-group-commit.md) — batching appends into one fsync; shipped default via `-flush-window=2ms` (opt-out `-flush-window=0`); measured ~192k msg/s durable produce (2026-12-01)
 
 Working with coding agents on this repo: read [`AGENTS.md`](AGENTS.md) — storage invariants are mandatory context, and storage diffs always need human review.
 

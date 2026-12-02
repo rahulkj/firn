@@ -70,7 +70,7 @@
 
 <h3><code>GET /healthz</code> — public</h3>
 <pre class="code">curl localhost:9460/healthz
-{"status":"ok","version":"0.5.2","flushWindow":"2ms"}   # flushWindow present only with -flush-window</pre>
+{"status":"ok","version":"0.5.2","flushWindow":"2ms"}   # flushWindow: effective group-commit window ("2ms" default; "off" with -flush-window=0)</pre>
 
 <h3><code>GET /metrics</code></h3>
 <p>Prometheus text format. Requires a viewer key by default; <code>-metrics-auth=false</code> restores unauthenticated scraping (private networks only).</p>

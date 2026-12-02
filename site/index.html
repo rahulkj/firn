@@ -112,7 +112,7 @@
   <div class="wrap">
     <span class="kicker">Honesty box</span>
     <div class="honesty">
-      <strong>firn is not Kafka, and says so in writing.</strong> It sustains ~350–500 durable msg/s per node by default (fsync-per-append, measured; ~186&thinsp;000 msg/s opt-in with the <code>-flush-window</code> group-commit path, ADR-014). No exactly-once, no transactions, no Connect/Streams ecosystem, no multi-tenant isolation, one maintainer, zero external production hours. If you need to run the business on it, use Kafka/Redpanda/Pulsar — or a managed service. If you want a broker you can read end-to-end and audit, keep reading.
+      <strong>firn is not Kafka, and says so in writing.</strong> It sustains ~192,000 durable msg/s per node by default (group commit via <code>-flush-window</code>=2ms, measured; ~350 msg/s with the <code>-flush-window=0</code> fsync-per-append opt-out, ADR-014). No exactly-once, no transactions, no Connect/Streams ecosystem, no multi-tenant isolation, one maintainer, zero external production hours. If you need to run the business on it, use Kafka/Redpanda/Pulsar — or a managed service. If you want a broker you can read end-to-end and audit, keep reading.
       <div style="margin-top:10px"><a href="docs/comparison.html">Read the full, self-critical comparison →</a></div>
     </div>
   </div>

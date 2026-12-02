@@ -123,7 +123,7 @@ helm install firn ./deploy/helm/firn --set meshCA.existingSecret=firn-mesh-ca  #
 
 <h2>Sizing notes (honest)</h2>
 <ul>
-<li><code>fsync</code> bounds durable throughput per node (~350–500 msg/s measured, NVMe). <code>-flush-window=2ms</code> opts into group commit (see ADR-014 for the RPO trade-off you accept).</li>
+<li><code>fsync</code> bounds durable throughput per node (~350–500 msg/s measured on the fsync-per-append opt-out; ~192k msg/s shipped default via group commit, <code>-flush-window=2ms</code>, see ADR-014 for the RPO trade-off you accept).</li>
 <li>Internal topics (<code>__consumer_offsets</code>, <code>__queue_attempts</code>, <code>__audit</code>, <code>__api_keys</code>) replicate like user topics — capacity-plan disk and replication traffic accordingly.</li>
 <li>Audit budget <code>-audit-max-bytes</code> (default 64 MiB per process) fails closed past the budget; rotation is operator-driven (<a href="configuration.html">see configuration</a>).</li>
 </ul>

@@ -57,7 +57,7 @@
    or "queue" (pull + ack, redelivery, DLQ). Same storage engine both ways.
 3. Auth is fail-closed: no keys ⇒ /healthz only. The first boot prints a
    one-time BOOTSTRAP TOKEN; POST /apikeys with it mints the first (admin) key.
-4. fsync per append by default. -flush-window=2ms opts into group commit
+4. fsync per group-commit window by default (-flush-window=2ms); -flush-window=0 opts into per-append fsync
    (documented RPO trade-off, ADR-014).
 5. Single node by default. 3-node with -node-id/-peers for HA (quorum, leases).
 6. Audit (__audit) records every admin mutation and authz refusal, always.</pre>

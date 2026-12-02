@@ -1,6 +1,6 @@
 # ADR-014: Group commit / flush window — batching appends into one fsync
 
-Status: **accepted** · proposed 2026-11-13, accepted 2026-11-13 (human, in-session) · implementation not merged — human storage review of the implementation diff is still mandatory before it ships (acceptance criteria §5).
+Status: **accepted** · proposed 2026-11-13, accepted 2026-11-13 (human, in-session) · implementation delivered (slices 1–6, sequenced in `docs/plans/006-throughput.md`) · **amended 2026-12-01: group commit is now the shipped default** (`-flush-window` default flipped from `0` to `2ms`; `-flush-window=0` opts out; `-max-batch-bytes` default 1 MiB applies whenever a window is active; `-internal-flush-window` remains opt-in) — the acceptance-criteria-§6 "default remains off through at least one release" gate amended by human decision at the same session that landed the default flip; mandatory storage review of the default flip is **approved** (2026-12-01 session).
 
 ## Context
 
@@ -68,16 +68,19 @@ Flush rate is unchanged (~500 fsyncs/s on the reference machine). Throughput sca
 
 **No throughput number is to be claimed in docs, README, release notes, or the comparison matrix until it is measured with `bench/` on this machine and a Linux/NVMe reference host.** The ADR-005 pattern (amend the bar with evidence) applies.
 
+**Amendment (2026-12-01): group commit is now the shipped default** (`-flush-window=2ms`). Measured on 2026-12-01 (Apple M3 Pro; `BenchmarkProduceFlushWindow`, `-benchtime=3s`, 256 B payloads, 1 MiB batch cap): **~192k msg/s** durable (~5.2 µs/op). The pre-default measurement was ~186k msg/s (2026-11-13, 256 in-flight producers); the shipped-default number is ~3% higher on the same hardware class. The ≥50k msg/s bar remains aspirational; the ~1M msg/s class of the competitors is not yet reached (that needs real client-side batching in the hot path).
+
 ## Configuration and defaults
 
-- `-flush-window` default `0`: byte-for-byte v0.4.0 semantics for every existing deployment. Opt-in only.
-- Suggested opt-in starting point once accepted: `-flush-window=2ms -max-batch-bytes=1048576`.
+- `-flush-window` default `2ms`: group commit is now the shipped default; `-flush-window=0` opts out to byte-for-byte v0.4.0 fsync-per-append semantics. Opt-in only no longer describes the user-topic path.
+- `-max-batch-bytes` default `1048576`, applies whenever a window is active (i.e., unless opted out).
+- Internal topics: `-internal-flush-window` default `0` (opt-in only; never defaults on).
 - Metrics: `firn_flush_window_records` (histogram), `firn_flush_window_bytes`, `firn_flush_window_wait_seconds`, `firn_flush_failures_total` (for alerting on fsync failure).
 
 ## Risks
 
 - **Operational surprise**: a cluster running with `-flush-window=2ms` loses up to 2 ms of acknowledged-looking produce on hard crash (it never acked those, but operators may misread this as "5 nines durability"). Docs and `/healthz` version output must state the window plainly; `/metrics` exposes it; `GET /topics` response could carry it — decided in the slice plan.
-- **Tail latency**: first message in an underloaded window waits `-flush-window`. Bounded, documented, tunable; low-load latency-sensitive apps keep default `0`.
+- **Tail latency**: first message in an underloaded window waits `-flush-window` (now the shipped default `2ms`; `-flush-window=0` restores per-append fsync). Bounded, documented, tunable; low-load latency-sensitive apps can opt out.
 - **Empty-window fsync storm**: explicitly impossible — no flush is issued with empty pending set.
 - **Interaction with queue path**: the queue redelivery loop already had an fsync-per-message shape; windowing helps it only if the O(N²) `__consumer_offsets` re-fold is fixed (separate slice, `docs/plans/006-throughput.md` after this ADR lands).
 - **Replication**: block replication serves only flushed blocks; lease-holder liveness unchanged. ReplicaPut semantics unchanged.
@@ -97,7 +100,7 @@ Flush rate is unchanged (~500 fsyncs/s on the reference machine). Throughput sca
 3. `kill -9` storm test against a live 3-node cluster with mixed flush windows.
 4. Human storage review of the diff (mandatory; non-waivable).
 5. Benchmarks recorded in `bench/baseline.md` alongside the existing ones; `docs/comparison.md` and README updated only with measured numbers.
-6. Release notes call the feature out by name; default remains off through at least one release.
+6. Release notes call the feature out by name; default remains off through at least one release. *(Amended 2026-12-01: default flipped to **on** — `-flush-window=2ms` — with `-flush-window=0` retained as the explicit opt-out; the "at least one release" gate is satisfied by the ADR-014 slice series shipped through v0.5.5 under an opt-in default before this flip.)*
 
 ## Follow-ups (not this ADR)
 

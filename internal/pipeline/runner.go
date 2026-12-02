@@ -27,6 +27,10 @@ type Runner struct {
 
 // Run drains forever until ctx is cancelled.
 func (r *Runner) Run(ctx context.Context) error {
+	if r.Metrics != nil {
+		// Per-stage latency instrumentation (ADR-018 observability; plan 009).
+		r.Config.Metrics = r.Metrics
+	}
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()

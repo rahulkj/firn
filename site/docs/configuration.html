@@ -66,7 +66,7 @@
 <div class="table-wrap"><table>
 <thead><tr><th>Flag</th><th>Default</th><th>Effect</th></tr></thead>
 <tbody>
-<tr><td><code>-flush-window</code></td><td><code>0</code></td><td>Batch appends per window; ack only after the window fsyncs. <code>0</code> = per-append fsync (default). Unacked data may be lost in the window; <strong>acknowledged data is always durable</strong></td></tr>
+<tr><td><code>-flush-window</code></td><td><code>2ms</code></td><td>Batch appends per window; ack only after the window fsyncs. <code>2ms</code> is the default (group commit on); <code>0</code> = per-append fsync (opt-out). Unacked data may be lost in the window; <strong>acknowledged data is always durable</strong></td></tr>
 <tr><td><code>-max-batch-bytes</code></td><td><code>1048576</code></td><td>Byte cap per staged window per partition</td></tr>
 <tr><td><code>-internal-flush-window</code></td><td><code>0</code></td><td><strong>Opt-in</strong>: also window <code>__consumer_offsets</code>/<code>__queue_attempts</code>. At-least-once preserved; commit may rewind ≤ window; audit/api_keys/federation never window. Measured slower for sequential consumers</td></tr>
 <tr><td><code>-internal-max-batch-bytes</code></td><td><code>1048576</code></td><td>Byte cap for internal windows</td></tr>
@@ -90,6 +90,7 @@
 <tr><td><code>-anon-rate</code> / <code>-anon-window</code></td><td><code>20</code> / <code>1m</code></td><td>Anonymous ops per window per IP (probes + refusals); <code>0</code> = unlimited</td></tr>
 <tr><td><code>-audit-max-bytes</code></td><td><code>67108864</code></td><td>Audit log byte budget per process; past budget audit writes fail closed (503); rotation is manual</td></tr>
 <tr><td><code>-dir-mode-check</code></td><td><code>true</code></td><td>Refuse to start if data-dir files aren't 0600/dirs 0700; false = loud warning only</td></tr>
+<tr><td><code>-encryption-key-file</code></td><td><code>""</code></td><td>Opt-in encryption at rest (ADR-021). 32-byte AES-256 key file (64 hex chars or 32 raw bytes). Encrypts partition + internal log segment frames (AES-256-GCM per frame, auth-fail closed). Plaintext default unchanged; key/marker mismatch fails closed; key loss = data loss.</td></tr>
 <tr><td><code>-session-timeout</code></td><td><code>10s</code></td><td>Consumer-group member liveness lease</td></tr>
 </tbody></table></div>
 

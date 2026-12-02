@@ -230,7 +230,7 @@ func main() {
 	retentionInterval := flag.Duration("retention-interval", time.Minute, "how often the retention sweeper runs")
 	segmentBytes := flag.Int64("segment-bytes", 0, "max on-disk bytes per segment per partition log (0 = broker default, 64 MiB); smaller segments make whole-segment retention actually deletable")
 	blockSealInterval := flag.Duration("block-seal-interval", 0, "seal (roll) a partition's active segment once it has outlived this duration, even with no size pressure (0 = size-only sealing)")
-	flushWindow := flag.Duration("flush-window", 0, "group commit (ADR-014): batch partition-log appends into windows and ack only after the window's fsync. 0 = default fsync-per-append. Example: -flush-window=2ms. Trade: up to flush-window of unacknowledged data may be lost on hard crash (never acked, but retry-until-ack is required); throughput scales with batch size")
+	flushWindow := flag.Duration("flush-window", 2*time.Millisecond, "group commit (ADR-014) — DEFAULT ON: batch partition-log appends into windows and ack only after the window's fsync; 0 disables (fsync-per-append). Example: -flush-window=2ms. Trade: up to flush-window of unacknowledged data may be lost on hard crash (never acked, but retry-until-ack is required); throughput scales with batch size")
 	maxBatchBytes := flag.Int64("max-batch-bytes", 1<<20, "byte cap on a staged flush-window batch per partition (ADR-014); only used when -flush-window > 0")
 	internalFlushWindow := flag.Duration("internal-flush-window", 0, "OPT-IN (never default): also apply the flush window to __consumer_offsets and __queue_attempts internal logs. On hard crash, up to this window of committed offsets may rewind (redelivery; at-least-once preserved) and delivery-attempt counts may be lost (DLQ-after-3 may trigger late). __audit/__api_keys/__federation* are NEVER windowed. Example: -internal-flush-window=2ms")
 	internalMaxBatchBytes := flag.Int64("internal-max-batch-bytes", 1<<20, "byte cap on staged internal-log windows; only used when -internal-flush-window > 0")
@@ -247,6 +247,7 @@ func main() {
 	adminHTML := flag.Bool("admin-ui", true, "serve the read-only admin UI at / on the HTTP listener")
 	metricsAuth := flag.Bool("metrics-auth", true, "require a viewer key on /metrics (set false for Prometheus scrape without credentials; not recommended)")
 	anonRate := flag.Int("anon-rate", 20, "max anonymous ops per -anon-window per source IP on unauthenticated endpoints (healthz, refusal attempts). 0 = unlimited.")
+	encryptionKeyFile := flag.String("encryption-key-file", "", "path to a file containing a 32-byte AES-256 encryption-at-rest key (hex-encoded, 64 chars, or raw 32 bytes). Opt-in (ADR-011 D-011 follow-through): encrypts partition and internal log segment frames before they are written to disk; reads authenticate and fail closed on tampering/wrong key. Empty = plaintext (default). Key file must be 0600; protect it like a CA private key.")
 	federationInterval := flag.Duration("federation-interval", 500*time.Millisecond, "federation pull cadence (passive one-way mode)")
 	federationBatch := flag.Int("federation-batch", 1024, "max frames per federation pull window")
 	federationMaxRange := flag.Int64("federation-max-range", 1<<20, "max bytes per federation pull window")
@@ -293,11 +294,23 @@ func main() {
 	}
 	if *flushWindow > 0 {
 		brokerOpts = append(brokerOpts, broker.WithFlushWindow(*flushWindow, *maxBatchBytes))
-		slog.Warn("group commit enabled (-flush-window): up to that window of unacknowledged produce data is at risk on hard crash; acknowledged data is always durable (ADR-014)", "flush_window", *flushWindow, "max_batch_bytes", *maxBatchBytes)
+		// Group commit is the DEFAULT (-flush-window=2ms); -flush-window=0 opts
+		// out to fsync-per-append. The loss-window trade is now operator-visible
+		// via the flag, not via a per-boot warning.
+		slog.Info("group commit enabled (flush-window)", "flush_window", (*flushWindow).String(), "max_batch_bytes", *maxBatchBytes)
 	}
 	if *internalFlushWindow > 0 {
 		brokerOpts = append(brokerOpts, broker.WithInternalFlushWindow(*internalFlushWindow, *internalMaxBatchBytes))
 		slog.Warn("OPT-IN internal flush window enabled (-internal-flush-window): up to that window of committed offsets may rewind on hard crash (redelivery; at-least-once) and delivery-attempt counts may be lost (DLQ-after-3 may trigger late). __audit/__api_keys/__federation* remain fsync-per-append (ADR-014 slice 4)", "internal_flush_window", *internalFlushWindow, "internal_max_batch_bytes", *internalMaxBatchBytes)
+	}
+	if *encryptionKeyFile != "" {
+		key, err := loadEncryptionKey(*encryptionKeyFile)
+		if err != nil {
+			slog.Error("load encryption key", "path", *encryptionKeyFile, "err", err)
+			os.Exit(1)
+		}
+		brokerOpts = append(brokerOpts, broker.WithEncryptionKey(key))
+		slog.Info("encryption at rest enabled (AES-256-GCM per frame)", "key_file", *encryptionKeyFile)
 	}
 	if *dataDir == "" {
 		registry = meta.NewRegistry()
@@ -865,4 +878,25 @@ func main() {
 		slog.Error("close broker", "err", err)
 	}
 	slog.Info("firnd stopped")
+}
+
+// loadEncryptionKey reads a 32-byte AES-256 key from path. The file may contain
+// 64 hex chars (optionally whitespace/newline wrapped) or exactly 32 raw bytes.
+// Hex is recommended so the key can be managed as text in secret stores.
+func loadEncryptionKey(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	trimmed := strings.TrimSpace(string(b))
+	if len(trimmed) == 64 {
+		k, err := hex.DecodeString(trimmed)
+		if err == nil && len(k) == 32 {
+			return k, nil
+		}
+	}
+	if len(b) == 32 {
+		return b, nil
+	}
+	return nil, fmt.Errorf("encryption key must be 32 raw bytes or 64 hex chars (got %d bytes)", len(b))
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // OutputRecord is the result of pushing one input record through the stages.
@@ -72,6 +73,12 @@ func (c *Config) Process(rec Record, stats *Stats, rev string) ([]OutputRecord, 
 
 	for si, st := range c.Stages {
 		stageName := fmt.Sprintf("stages[%d]:%s", si, st.Type)
+		stageStart := time.Now()
+		observeStage := func() {
+			if c.Metrics != nil {
+				c.Metrics.OpSeconds.WithLabelValues("pipeline", "stage:"+stageName).Observe(time.Since(stageStart).Seconds())
+			}
+		}
 		fail := func(err error) ([]OutputRecord, error) {
 			if st.OnError == "fail" || (st.OnError == "" && c.OnError == "fail") {
 				return nil, &ProcessError{Stage: stageName, Err: err}
@@ -85,6 +92,7 @@ func (c *Config) Process(rec Record, stats *Stats, rev string) ([]OutputRecord, 
 			keep, err = evalPredicate(doc, Predicate{Field: st.Field, Op: st.Op, Value: st.Value})
 			if err == nil && !keep {
 				stats.Filtered++
+				observeStage()
 				return nil, nil // dropped, not an error
 			}
 		case "project":
@@ -101,6 +109,7 @@ func (c *Config) Process(rec Record, stats *Stats, rev string) ([]OutputRecord, 
 				var ok bool
 				ok, err = evalPredicate(doc, rule.When)
 				if err != nil {
+					observeStage()
 					return fail(err)
 				}
 				if ok {
@@ -113,19 +122,24 @@ func (c *Config) Process(rec Record, stats *Stats, rev string) ([]OutputRecord, 
 			}
 			if matched == "" {
 				stats.Unrouted++
+				observeStage()
 				return nil, nil
 			}
 			orec, mkErr := mk(matched, doc)
 			if mkErr != nil {
+				observeStage()
 				return fail(mkErr)
 			}
+			observeStage()
 			return []OutputRecord{orec}, nil
 		default:
 			err = fmt.Errorf("unknown stage type %q", st.Type)
 		}
 		if err != nil {
+			observeStage()
 			return fail(err)
 		}
+		observeStage() // stage completed without short-circuiting (transform / kept filter)
 	}
 	// No route stage: emit to the single output (validated at config load).
 	for name := range c.Outputs {

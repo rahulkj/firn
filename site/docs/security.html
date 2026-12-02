@@ -40,7 +40,7 @@
 <p class="doc-lede">fail-closed by construction: transport encryption → authentication → authorization → rate limiting → audit. Nothing in the default configuration is left open.</p>
 
 <h2>Threat model, in one paragraph</h2>
-<p><strong>(a) Anonymous probers</strong> get <code>/healthz</code> and 401s — with a tight per-IP sliding window so port scans can't fan out. <strong>(b) Limited key holders</strong> get exactly their role; viewers read, operators produce/consume, federation peers call only federation RPCs. <strong>(c) A compromised cluster node</strong> can't reach mesh RPCs without a cluster-CA cert, and its keys aren't admin. <strong>(d) OS-root insiders</strong> are out of scope (the audit log is append-only for external callers, not tamper-evident to root). <strong>Not defended:</strong> encryption at rest, FIPS, HSM-backed keys — by design; files are <code>0600</code> under a <code>0700</code> dir.</p>
+<p><strong>(a) Anonymous probers</strong> get <code>/healthz</code> and 401s — with a tight per-IP sliding window so port scans can't fan out. <strong>(b) Limited key holders</strong> get exactly their role; viewers read, operators produce/consume, federation peers call only federation RPCs. <strong>(c) A compromised cluster node</strong> can't reach mesh RPCs without a cluster-CA cert, and its keys aren't admin. <strong>(d) OS-root insiders</strong> are out of scope (the audit log is append-only for external callers, not tamper-evident to root). <strong>Encryption at rest:</strong> opt-in AES-256-GCM per segment frame via <code>-encryption-key-file</code> (ADR-021; key loss = data loss). Not defended: FIPS-validated modules, KMS/HSM envelope encryption, automated rotation — files are <code>0600</code> under a <code>0700</code> dir.</p>
 
 <h2>Layer 1 — transport encryption</h2>
 <ul>
@@ -96,7 +96,7 @@ gh attestation verify firn-v0.5.5-linux-amd64.tar.gz --repo rahulkj/firn
 <h2>Honest limits</h2>
 <ul>
 <li>Audit on non-holder nodes: mutations that need no internal write (topic creates via quorum, authz refusals) are <em>not</em> audited remotely — they log to stderr. Run admin traffic through the holder, or scrape every node.</li>
-<li>No at-rest encryption, no FIPS, no external audit — stated in ADR-011 non-goals.</li>
+<li>Encryption at rest is opt-in (<code>-encryption-key-file</code>, ADR-021); no FIPS, no KMS/HSM envelope encryption, no external audit — see ADR-011/ADR-021 non-goals.</li>
 <li>Security review of this codebase by an external party: none yet. The threat model is documented for your review; the storage code path specifically demands human eyes before production use.</li>
 </ul>
 </article>

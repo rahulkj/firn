@@ -45,7 +45,7 @@ func (l *FileLog) ReadRange(firstOffset, lastOffset int64) ([]byte, error) {
 		seg := l.segments[i]
 		segPos := int64(0)
 		for segPos < seg.writePos {
-			rec, raw, ok, err := readFrameAt(seg.file, segPos)
+			rec, raw, diskN, ok, err := readFrameAt(seg.file, segPos, l.dec())
 			if err != nil {
 				return nil, fmt.Errorf("firn/log: read %s: %w", seg.path, err)
 			}
@@ -55,7 +55,7 @@ func (l *FileLog) ReadRange(firstOffset, lastOffset int64) ([]byte, error) {
 			if rec.Offset >= firstOffset {
 				out = append(out, raw...)
 			}
-			segPos += int64(len(raw))
+			segPos += diskN
 			if rec.Offset >= lastOffset {
 				return out, nil
 			}
@@ -89,7 +89,7 @@ func (l *FileLog) Timestamp(offset int64) (int64, error) {
 	seg := l.segments[segIdx]
 	pos := seg.indexPositionFor(offset)
 	for pos < seg.writePos {
-		rec, raw, ok, err := readFrameAt(seg.file, pos)
+		rec, _, diskN, ok, err := readFrameAt(seg.file, pos, l.dec())
 		if err != nil {
 			return 0, fmt.Errorf("firn/log: read %s: %w", seg.path, err)
 		}
@@ -99,7 +99,7 @@ func (l *FileLog) Timestamp(offset int64) (int64, error) {
 		if rec.Offset == offset {
 			return rec.Ts, nil
 		}
-		pos += int64(len(raw))
+		pos += diskN
 	}
 	return 0, errors.New("firn/log: offset not found")
 }

@@ -261,3 +261,43 @@ func TestFlushWindowRollbackOnFsyncFailure(t *testing.T) {
 		t.Fatalf("reopened records = %v (err=%v), want only 'kept'", recs, err)
 	}
 }
+
+// TestFlushWindowSealFlushesPendingBeforeSeal: the ADR-006/plan-006 open
+// item — a time-based seal must flush any staged window batch before rolling
+// the segment, so the sealed block is durable and contains the staged frames.
+func TestFlushWindowSealFlushesPendingBeforeSeal(t *testing.T) {
+	dir := t.TempDir()
+	l, err := Open(dir, WithSyncOnAppend(false),
+		WithFlushWindow(10*time.Second), WithMaxBatchBytes(512), WithBlockSealing(60*time.Millisecond))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = l.Close() }()
+
+	if off := l.Append(nil, []byte("staged-1")); off != 0 {
+		t.Fatalf("staged append offset = %d, want 0", off)
+	}
+	time.Sleep(80 * time.Millisecond) // exceed the 60ms block-seal age
+
+	ok, err := l.SealIfOlderThan(60 * time.Millisecond)
+	if err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	if !ok {
+		t.Fatal("seal did not roll the segment after staged append exceeded the seal age")
+	}
+	blocks := l.Blocks()
+	if len(blocks) != 1 {
+		t.Fatalf("blocks after windowed seal = %d, want 1", len(blocks))
+	}
+	if got := blocks[0].LastOffset; got != 0 {
+		t.Fatalf("windowed-sealed block covers through offset %d, want 0", got)
+	}
+	recs, err := l.Fetch(0, 10)
+	if err != nil || len(recs) != 1 || string(recs[0].Value) != "staged-1" {
+		t.Fatalf("fetched %v (err=%v) after windowed seal, want the staged record", recs, err)
+	}
+	if hw := l.HighWatermark(); hw != 1 {
+		t.Fatalf("high watermark = %d, want 1 (seal must have flushed the staged frame first)", hw)
+	}
+}

@@ -79,8 +79,8 @@ Cluster mode is **GA as of v0.5.0**, scope honestly bounded. Net-new in v0.5.0 o
 ## Consistency & acknowledgement model (whole product, v0.5.0)
 
 - **There is no `acks` knob.** Do not reach for one in another broker's documentation; match firn's knobs, which are all about durability scope and batching, not wire flags.
-- **Default durability**: one fsync per partition-log append (`acks=1` semantics in other brokers, same meaning, different spelling).
-- **`-flush-window` (ADR-014)**: one fsync per window of appends; the ack returns after the fsync of the batch that covers the record, not after the record's own flush. If you enable it, you've opted into bounded loss on hard crash (messages acknowledged but unflushed are redelivered by the caller's at-least-once retry). Read `docs/adr/014-group-commit.md` before flipping it on.
+- **Default durability**: one fsync per group-commit window of partition-log appends (`-flush-window=2ms`); an ack returns only after the fsync of the batch that covers the record (`acks=1` semantics in other brokers, same meaning, different spelling). `-flush-window=0` opts out to one fsync per append.
+- **`-flush-window` (ADR-014)**: one fsync per window of appends; the ack returns after the fsync of the batch that covers the record, not after the record's own flush. This is now the **shipped default** (`2ms`); it is on unless the operator passes `-flush-window=0`. The bounded-loss trade on hard crash applies whenever it is on (messages acknowledged but unflushed are redelivered by the caller's at-least-once retry). Read `docs/adr/014-group-commit.md` before changing the window or opting out.
 - **Replication (cluster mode)**: a record's *block* is committed via the quorum once a majority holds a copy; individual produce paths still ack on the local disk before that commit lands (the at-least-once window is the same shape as the unsealed-tail caveat in ADR-007; replication raises durability further but does not make produce-side acks causally dependent on quorum commit in this release).
 - **At-least-once only.** Messages may be redelivered; design consumers to be idempotent (compare-and-set on a business key, dedupe table, deterministic IDs). Consumer-group offsets advance monotonically unless an operator explicitly resets them.
 - **No `acks=all` flag, no transactions, no read-your-writes across partitions.** If you need one of those, you need a different broker — not a flag here.
@@ -91,11 +91,12 @@ Measured on Apple M3 Pro, darwin/arm64, local NVMe (`go test -bench=. -benchmem 
 
 | Operation | ns/op | Rate | Notes |
 |---|---|---|---|
-| Produce (durable, fsync per append) | ~2.0–2.8 ms | **~350–500 msg/s** (single broker, any/all partitions) | includes full fsync — this is the honest number, not in-memory |
+| Produce (durable, group commit **default** `-flush-window=2ms`) | ~5.2 µs | **~192k msg/s** (single broker, any/all partitions) | one fsync per window; ack after window fsync — measured 2026-12-01 |
+| Produce (durable, fsync per append opt-out `-flush-window=0`) | ~2.0–2.8 ms | **~350–500 msg/s** (single broker, any/all partitions) | includes full fsync — this is the honest number, not in-memory |
 | Produce (in-memory `MemLog`, dev only) | ~250 ns | ~4M msg/s | slice-1 path only; never production |
 | Fetch (128-record batch, durable log) | ~133–144 μs | ~900k records/s read | random or sequential reads; fetch is not a bottleneck |
 
-**What these numbers do and don't scale.** Fetch rate (above) is roughly linear per responding partition and reads/cached can parallelize across partitions and nodes. Produce rate does **not**: the append path takes a single mutex, every partition pays the same fsync, and on a cluster each partition has exactly one lease holder. More partitions or more nodes do **not** raise durable produce TPS — the fsync is the wall (and in a cluster, the write lease is the one writer at a time). To raise aggregate produce TPS shard upstream, or opt in to the group commit / flush-window storage policy (ADR-014; `-flush-window=2ms`, measured ~186k msg/s, off by default pending storage review — see `docs/plans/006-throughput.md`).
+**What these numbers do and don't scale.** Fetch rate (above) is roughly linear per responding partition and reads/cached can parallelize across partitions and nodes. Produce rate does **not**: the append path takes a single mutex, every partition pays the same fsync, and on a cluster each partition has exactly one lease holder. More partitions or more nodes do **not** raise durable produce TPS — the fsync is the wall (and in a cluster, the write lease is the one writer at a time). With the shipped group-commit default (`-flush-window=2ms`) the fsync wall is gone by default; to raise aggregate produce TPS further, shard upstream, or extend batching — see `docs/plans/006-throughput.md` (slice 8). Measured 2026-12-01: **~192k msg/s** durable produce on the default windowed path vs **~350 msg/s** on the fsync-per-append opt-out (`-flush-window=0`).
 
 ### Partition budget — how many partitions per node?
 
@@ -111,7 +112,7 @@ Measured on the same machine (broker created fresh, one record produced per part
 
 1. **File descriptors.** Every segment = one open FD. Linux default `ulimit -n` of 1024 caps you at a few hundred partitions; 4096 caps you near two thousand. Set **`ulimit -n 65536`** (systemd: `LimitNOFILE=65536`) before exceeding a few hundred partitions.
 2. **Metadata/quorum churn.** In clusters, every sealed block (~64 MiB) emits one descriptor — thousands of partitions multiplying segment rolls multiply descriptor rate, but a 3-node quorum shrugs at this for a long while.
-3. **Produce throughput does **not** scale with partition count.** Measured: 300 durable produces finished in 699 ms across 3 partitions (2.33 ms/op) and 981 ms across 1,000 partitions (3.27 ms/op) — fsync-per-append is the wall, everything serializes on the broker's append path, and partitions spread ordering, not throughput.
+3. **Produce throughput does not scale with partition count** (once per-partition batching is exhausted). Measured (fsync-per-append path): 300 durable produces finished in 699 ms across 3 partitions (2.33 ms/op) and 981 ms across 1,000 partitions (3.27 ms/op) — fsync-per-append is the wall, everything serializes on the broker's append path, and partitions spread ordering, not throughput. With the shipped group-commit default (`-flush-window=2ms`) the wall is gone by default.
 
 **Practical guidance:**
 
@@ -123,14 +124,14 @@ Measured on the same machine (broker created fresh, one record produced per part
 
 | Workload | CPU / RAM | Disk | Expected |
 |---|---|---|---|
-| Dev/test (single node) | 1 vCPU / 1 GiB | 5–20 GiB | full feature set; ~350–500 msg/s aggregate produce (fsync-bound) |
+| Dev/test (single node) | 1 vCPU / 1 GiB | 5–20 GiB | full feature set; ~192k msg/s aggregate produce (group-commit default) — fsync-bound only on the `-flush-window=0` opt-out |
 | Small prod (single node, low rate) | 2 vCPU / 2–4 GiB | ≥ 2× retention window (e.g. 100 GiB) | correct, not fast; partitions 1–4 |
-| Medium prod (3-node cluster) | 4 vCPU / 8 GiB per node | ≥ 2× retention × replication factor | failover; ~350–500 msg/s per partition range; aggregate produce TPS equals single-node — cluster buys availability, not throughput |
+| Medium prod (3-node cluster) | 4 vCPU / 8 GiB per node | ≥ 2× retention × replication factor | failover; ~192k msg/s per partition range on the group-commit default; aggregate produce TPS equals single-node — cluster buys availability, not throughput |
 | Large (many partitions/topics) | 8+ vCPU / 16–32 GiB per node, NVMe | sized by retention math | mostly fetch-bound reads; watch `firn_fsync_seconds`, keep partition counts tight |
 
 **Retention math.** `firn` deletes *whole segments* only — it never rewrites offsets — so sizing is: bytes that must stay live = `target_retention_window` × produce rate. Example: 2 MiB/s of writes with 7-day retention ⇒ ~1.2 TiB live (firn does not compress — there is no compression option). With ×3 replication across the cluster ⇒ plan 3.6 TiB raw. Set `-retention-ttl 168h` and/or `-retention-max-bytes 137438953472` (128 GiB). Use `-segment-bytes` small enough that whole-segment deletes are granular enough for your retention window (default 64 MiB is fine for most; go lower if you want finer time-based deletion granularity).
 
-**CPU is mostly fsync + CRC.** Produce throughput is ~350–500 msg/s broker-wide on a durable log with fsync-per-append (ADR-003; measured ~2 ms/op). Sharding by partition **does not** increase produce throughput — it increases ordering scope and replication parallelism. Batching beyond that requires the flush-window group commit (ADR-014, `-flush-window=2ms` measured ~186k msg/s vs ~370 default; off by default, storage review pending).
+**CPU is mostly fsync + CRC.** Produce throughput is **~192k msg/s** broker-wide on the shipped default durable log (group commit, `-flush-window=2ms`; ADR-003; measured ~5.2 µs/op on the windowed path vs ~2 ms/op on the fsync-per-append opt-out). Sharding by partition **does not** increase produce throughput once batching is exhausted — it increases ordering scope and replication parallelism. The flush-window group commit (ADR-014, `-flush-window=2ms` measured ~192k msg/s, now the shipped default) is the lever that removed the fsync wall.
 
 **Memory.** In-memory index is proportional to record count, not bytes; partition budget (above) dominates the practical ceiling long before RAM.
 
@@ -332,6 +333,14 @@ Example scrape config and alerts: [`docs/sre.md`](sre.md).
 
 - Client SDKs for non-Go languages (Python/Java/.NET) — Go SDK ships (`sdk/firngo`, ADR-013); other languages use gRPC + `internal/api/firn.proto` (see [`docs/developer.md`](developer.md)) or `firn-cli`.
 - Object storage / S3 — by design (see [Storage integrations](#object-storage--s3--blob)).
-- Encryption at rest — OS-level permissions only; no KMS integration.
+- Encryption at rest — opt-in via `-encryption-key-file` (AES-256-GCM per segment frame, ADR-021). Key file is operator-managed; KMS/HSM envelope encryption and automated rotation are follow-ups. Without the key, encrypted data is unrecoverable by design.
+
+  ```bash
+  # generate a 32-byte key (hex, 64 chars) and lock down permissions
+  openssl rand -hex 32 > /etc/firn/encryption.key
+  chmod 0600 /etc/firn/encryption.key
+  firnd -data-dir /var/lib/firn -encryption-key-file /etc/firn/encryption.key ...
+  ```
+  Existing plaintext data dirs cannot be opened with a key (and encrypted dirs cannot be opened without the correct key); provision a fresh data dir or perform an explicit offline migration.
 - Multiple concurrent UI sessions per key (each `POST /ui/session` issues an independent token) — by design; revoke the key to kill them all, or present a cookie to `DELETE /ui/session` to drop one.
 - Automatic audit log rotation — `-audit-max-bytes` bounds the log; rotation is operator-driven.

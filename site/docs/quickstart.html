@@ -98,7 +98,7 @@ curl -s localhost:9460/healthz      # {"status":"ok","version":"0.5.2"} — publ
 <ul>
 <li><strong>Durable:</strong> every record above is fsync&prime;d before ack; no acknowledged record can be lost, even to <code>kill -9</code> (the fault-injection suite tests exactly that).</li>
 <li><strong>Not yet clustered:</strong> this is single-node. For 3-node HA — quorum, block replication, lease-fenced replicas — see <a href="installation.html#cluster">Installation → 3-node cluster</a>.</li>
-<li><strong>Not magic:</strong> you get durability and both semantics, not throughput. ~350–500 msg/s durable per node is the measured expectation; read <a href="comparison.html">the comparison</a> before choosing this for high-volume work.</li>
+<li><strong>Not magic:</strong> you get durability and both semantics, not throughput. ~192k msg/s durable per node is the shipped default expectation (group commit, <code>-flush-window</code>=2ms); ~350–500 msg/s on the <code>-flush-window=0</code> fsync-per-append opt-out; read <a href="comparison.html">the comparison</a> before choosing this for high-volume work.</li>
 </ul>
 </article>
 </main>

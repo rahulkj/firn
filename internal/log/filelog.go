@@ -29,6 +29,9 @@ package log
 // silently is never acceptable).
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -52,6 +55,11 @@ const (
 
 	// sparseIndexInterval is how often (in records) a position is indexed.
 	sparseIndexInterval = 64
+
+	// encryptionMarker is written to a log dir when encryption at rest is
+	// enabled (ADR-011 D-011 follow-through). Open fails closed if the marker
+	// and key disagree, preventing silent plaintext misread or wrong-key truncation.
+	encryptionMarker = "encryption.json"
 )
 
 // Option configures a FileLog.
@@ -129,6 +137,68 @@ func WithMaxBatchBytes(n int64) Option {
 	}
 }
 
+// WithEncryptionKey opts the log into at-rest encryption (ADR-011 D-011
+// follow-through; threat-model addendum 2026-12-01). Every frame written to
+// a segment is encrypted (AES-256-GCM, per-frame random nonce, stdlib-only)
+// before it hits the file; frames are authenticated on read and a failed
+// authentication fails closed. Key must be exactly 32 bytes (an AES-256 key,
+// hex- or base64-encoded by the operator). Default (nil) keeps plaintext
+// (v0.4.0 behavior — existing tests and deployments).
+func WithEncryptionKey(key []byte) Option {
+	return func(l *FileLog) { l.encKey = key }
+}
+
+// frameCodec encrypts/decrypts frame bytes for the segment files. nil
+// codec (encryption off) is the identity codec. Per-frame random nonce via
+// crypto/rand; GCM tag provides integrity (tamper fails closed on open).
+type frameCodec struct {
+	gcm  cipher.AEAD
+	has  bool
+}
+
+func newFrameCodec(key []byte) (*frameCodec, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("firn/log: encryption cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("firn/log: encryption gcm: %w", err)
+	}
+	return &frameCodec{gcm: gcm, has: true}, nil
+}
+
+func (c *frameCodec) encrypt(frame []byte) ([]byte, error) {
+	if !c.has {
+		return frame, nil
+	}
+	nonce := make([]byte, 12)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("firn/log: encryption nonce: %w", err)
+	}
+	out := make([]byte, 0, 12+len(frame)+c.gcm.Overhead())
+	out = append(out, nonce...)
+	out = c.gcm.Seal(out, nonce, frame, nil)
+	return out, nil
+}
+
+func (c *frameCodec) decrypt(frame []byte) ([]byte, error) {
+	if !c.has {
+		return frame, nil
+	}
+	if len(frame) < 12+16 {
+		return nil, fmt.Errorf("firn/log: encrypted frame too short (%d bytes)", len(frame))
+	}
+	nonce := frame[:12]
+	ct := frame[12:]
+	gcm := c.gcm
+	pt, err := gcm.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return nil, fmt.Errorf("firn/log: frame authentication failed (tampered or wrong key): %w", err)
+	}
+	return pt, nil
+}
+
 // FileLog is an append-only, segmented log stored in a directory. Segments
 // are named <baseOffset:020d>.log; the highest-numbered segment is active.
 type FileLog struct {
@@ -159,6 +229,12 @@ type FileLog struct {
 	visibleHWM int64 // durable records only: what Fetch and HighWatermark expose (invariant 2)
 
 	lastSealedBytes int64 // bytes of the most recently sealed block; read by the seal hook (metrics)
+
+	// ADR-011 (encryption at rest, follow-through): encKey holds the raw
+	// AES-256 key when opted in (via WithEncryptionKey); codec is built
+	// from it in Open and nil keeps the log on the plaintext path.
+	encKey []byte
+	codec  *frameCodec
 }
 
 // pendingFrame is one staged-but-unflushed record. Offsets are assigned at
@@ -216,6 +292,32 @@ func parseSegmentFileName(name string) (int64, bool) {
 	return off, true
 }
 
+func writeEncryptionMarker(dir string) error {
+	path := filepath.Join(dir, encryptionMarker)
+	body := []byte("{\"version\":1,\"alg\":\"aes-256-gcm\"}\n")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, body, 0o600); err != nil {
+		return fmt.Errorf("firn/log: write encryption marker %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("firn/log: install encryption marker %s: %w", path, err)
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("firn/log: open dir for marker fsync %s: %w", dir, err)
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil {
+		return fmt.Errorf("firn/log: fsync dir %s: %w", dir, syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("firn/log: close dir %s: %w", dir, closeErr)
+	}
+	return nil
+}
+
 // ErrOffsetOutOfRange is returned by Fetch when the requested offset is
 // below the retention horizon (the oldest records were deleted by retention).
 var ErrOffsetOutOfRange = errors.New("firn/log: offset below retention horizon")
@@ -232,6 +334,16 @@ func Open(dir string, opts ...Option) (*FileLog, error) {
 	for _, o := range opts {
 		o(l)
 	}
+	if len(l.encKey) > 0 {
+		if len(l.encKey) != 32 {
+			return nil, fmt.Errorf("firn/log: encryption key must be 32 bytes (AES-256 key), got %d", len(l.encKey))
+		}
+		codec, err := newFrameCodec(l.encKey)
+		if err != nil {
+			return nil, err
+		}
+		l.codec = codec
+	}
 
 	if err := resolveCompactDirs(dir); err != nil {
 		return nil, err
@@ -245,8 +357,13 @@ func Open(dir string, opts ...Option) (*FileLog, error) {
 		return nil, fmt.Errorf("firn/log: readdir %s: %w", dir, err)
 	}
 	var segs []namedSegment
+	hasMarker := false
 	for _, e := range entries {
 		if e.IsDir() {
+			continue
+		}
+		if e.Name() == encryptionMarker {
+			hasMarker = true
 			continue
 		}
 		base, ok := parseSegmentFileName(e.Name())
@@ -257,7 +374,19 @@ func Open(dir string, opts ...Option) (*FileLog, error) {
 	}
 	sort.Slice(segs, func(i, j int) bool { return segs[i].base < segs[j].base })
 
+	if l.codec == nil && hasMarker {
+		return nil, fmt.Errorf("firn/log: %s: log is encrypted at rest but no encryption key was provided (-encryption-key-file)", dir)
+	}
+	if l.codec != nil && !hasMarker && len(segs) > 0 {
+		return nil, fmt.Errorf("firn/log: %s: existing plaintext log cannot be opened with an encryption key (migrate the data or remove the key)", dir)
+	}
+
 	if len(segs) == 0 {
+		if l.codec != nil && !hasMarker {
+			if err := writeEncryptionMarker(dir); err != nil {
+				return nil, err
+			}
+		}
 		seg, err := l.createSegment(0)
 		if err != nil {
 			return nil, err
@@ -292,7 +421,7 @@ func (l *FileLog) recoverSegments(segs []namedSegment) (*FileLog, error) {
 		recCount := 0
 		// Scan frames until EOF or the first torn/corrupt frame.
 		for {
-			rec, raw, ok, err := readFrameAt(seg.file, pos)
+			rec, raw, diskN, ok, err := readFrameAt(seg.file, pos, l.dec())
 			if err != nil {
 				_ = seg.file.Close()
 				return nil, fmt.Errorf("firn/log: scan %s: %w", seg.path, err)
@@ -312,7 +441,7 @@ func (l *FileLog) recoverSegments(segs []namedSegment) (*FileLog, error) {
 			if recCount%sparseIndexInterval == 0 {
 				seg.index = append(seg.index, indexEntry{offset: rec.Offset, pos: pos})
 			}
-			pos += int64(len(raw))
+			pos += diskN
 			hwm++
 			recCount++
 		}
@@ -440,9 +569,20 @@ func (l *FileLog) appendLockedFrame(key, value []byte, ts int64) int64 {
 // writeFrameLocked writes an already-encoded frame and updates digest,
 // index, and writePos. Caller must hold l.mu.
 func (l *FileLog) writeFrameLocked(active *segment, frame []byte, off, ts int64, key, value []byte) {
-	n, err := active.file.WriteAt(frame, active.writePos)
-	if err != nil || n != len(frame) {
-		panic(fmt.Sprintf("firn/log: write %s: %v (%d/%d bytes)", active.path, err, n, len(frame)))
+	payload := frame[4:] // plaintext: [crc+body]
+	if l.codec != nil {
+		enc, err := l.codec.encrypt(frame)
+		if err != nil {
+			panic(fmt.Sprintf("firn/log: encrypt frame: %v", err))
+		}
+		payload = enc // encrypted: [nonce+ciphertext(full plaintext frame)]
+	}
+	onDisk := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(onDisk[0:4], uint32(len(payload)))
+	copy(onDisk[4:], payload)
+	n, err := active.file.WriteAt(onDisk, active.writePos)
+	if err != nil || n != len(onDisk) {
+		panic(fmt.Sprintf("firn/log: write %s: %v (%d/%d bytes)", active.path, err, n, len(onDisk)))
 	}
 	feedSegmentDigest(active, frame, frameRecord{Offset: off, Ts: ts, Key: key, Value: value})
 	if ts > active.maxTs {
@@ -497,7 +637,7 @@ func (l *FileLog) fetch(offset int64, max int) ([]Record, error) {
 			}
 		}
 		for pos < seg.writePos && len(out) < max {
-			rec, raw, ok, err := readFrameAt(seg.file, pos)
+			rec, _, diskN, ok, err := readFrameAt(seg.file, pos, l.dec())
 			if err != nil {
 				return nil, fmt.Errorf("firn/log: read %s: %w", seg.path, err)
 			}
@@ -510,7 +650,7 @@ func (l *FileLog) fetch(offset int64, max int) ([]Record, error) {
 			if rec.Offset >= offset {
 				out = append(out, copyRecord(rec))
 			}
-			pos += int64(len(raw))
+			pos += diskN
 		}
 	}
 	return out, nil
@@ -742,44 +882,77 @@ func encodeFrame(offset, ts int64, key, value []byte) []byte {
 
 // readFrameAt reads and CRC-validates the frame at pos. ok is false at a
 // clean EOF or a torn/corrupt tail (caller decides whether to truncate).
-// raw is the complete frame including the length prefix; callers that only
-// need pos arithmetic can use len(raw) instead of tracking frameLen.
-func readFrameAt(f *os.File, pos int64) (rec frameRecord, raw []byte, ok bool, err error) {
+// dec, when non-nil, decrypts the on-disk payload (nonce+ciphertext) and
+// returns the plaintext full frame `[len][crc][body]` (ADR-011 at-rest
+// encryption). A decryption/authentication failure is a hard error (fail
+// closed) — never a torn-tail truncation. raw is the plaintext frame
+// including the length prefix.
+func readFrameAt(f *os.File, pos int64, dec func([]byte) ([]byte, error)) (rec frameRecord, pt []byte, diskN int64, ok bool, err error) {
 	var lenBuf [4]byte
 	if _, err := f.ReadAt(lenBuf[:], pos); err != nil {
 		if errors.Is(err, io.EOF) {
-			return frameRecord{}, nil, false, nil // no full length prefix
+			return frameRecord{}, nil, 0, false, nil // no full length prefix
 		}
-		return frameRecord{}, nil, false, err
+		return frameRecord{}, nil, 0, false, err
 	}
-	bodyLen := binary.BigEndian.Uint32(lenBuf[:])
-	if bodyLen < 4+8+8+4+4 || bodyLen > 1<<28 { // [min, 256 MiB]: implausible length, torn tail
-		return frameRecord{}, nil, false, nil
+	payloadLen := binary.BigEndian.Uint32(lenBuf[:])
+	if dec == nil {
+		if payloadLen < 4+8+8+4+4 || payloadLen > 1<<28 {
+			return frameRecord{}, nil, 0, false, nil
+		}
+	} else {
+		// encrypted payload: nonce(12) + ciphertext(min plaintext frame 32 + tag 16)
+		if payloadLen < 12+16+32 || payloadLen > 1<<28 {
+			return frameRecord{}, nil, 0, false, nil
+		}
 	}
-	buf := make([]byte, bodyLen)
-	n, err := f.ReadAt(buf, pos+4)
-	if err != nil || n != len(buf) {
-		return frameRecord{}, nil, false, nil // torn tail
+	payload := make([]byte, payloadLen)
+	n, err := f.ReadAt(payload, pos+4)
+	if err != nil || n != len(payload) {
+		return frameRecord{}, nil, 0, false, nil // torn tail
 	}
-	body := buf[4:]
-	if crc32.ChecksumIEEE(body) != binary.BigEndian.Uint32(buf[0:4]) {
-		return frameRecord{}, nil, false, nil // CRC mismatch: corrupt frame
+
+	if dec != nil {
+		pt, err = dec(payload)
+		if err != nil {
+			return frameRecord{}, nil, 0, false, err // auth failure: fail closed
+		}
+	} else {
+		pt = make([]byte, 4+len(payload))
+		copy(pt[0:4], lenBuf[:])
+		copy(pt[4:], payload)
 	}
-	offset := int64(binary.BigEndian.Uint64(body[0:8]))
-	ts := int64(binary.BigEndian.Uint64(body[8:16]))
-	keyLen := int64(binary.BigEndian.Uint32(body[16:20]))
-	valueLen := int64(binary.BigEndian.Uint32(body[20:24]))
-	if int64(len(body)) != 24+keyLen+valueLen {
-		return frameRecord{}, nil, false, nil // length fields inconsistent
+
+	if len(pt) < 32 {
+		return frameRecord{}, nil, 0, false, nil
+	}
+	if crc32.ChecksumIEEE(pt[8:]) != binary.BigEndian.Uint32(pt[4:8]) {
+		return frameRecord{}, nil, 0, false, nil // CRC mismatch: corrupt frame
+	}
+	offset := int64(binary.BigEndian.Uint64(pt[8:16]))
+	ts := int64(binary.BigEndian.Uint64(pt[16:24]))
+	keyLen := int64(binary.BigEndian.Uint32(pt[24:28]))
+	valueLen := int64(binary.BigEndian.Uint32(pt[28:32]))
+	if int64(len(pt)) != 32+keyLen+valueLen {
+		return frameRecord{}, nil, 0, false, nil // length fields inconsistent
 	}
 	rec = frameRecord{
 		Offset: offset,
 		Ts:     ts,
-		Key:    append([]byte(nil), body[24:24+keyLen]...),
-		Value:  append([]byte(nil), body[24+keyLen:]...),
+		Key:    append([]byte(nil), pt[32:32+keyLen]...),
+		Value:  append([]byte(nil), pt[32+keyLen:]...),
 	}
-	raw = append(append([]byte(nil), lenBuf[:]...), buf[:]...)
-	return rec, raw, true, nil
+	raw := append([]byte(nil), pt...)
+	return rec, raw, int64(4 + len(payload)), true, nil
+}
+
+// dec returns the payload->plaintext-frame decrypt function for readFrameAt,
+// or nil for plaintext logs (readFrameAt handles plaintext natively).
+func (l *FileLog) dec() func([]byte) ([]byte, error) {
+	if l.codec == nil {
+		return nil
+	}
+	return l.codec.decrypt
 }
 
 func copyRecord(r frameRecord) Record {
@@ -1011,7 +1184,7 @@ func (l *FileLog) rebuildSegmentStateLocked(seg *segment, boundary int64) error 
 	seg.index = seg.index[:0]
 	pos := int64(0)
 	for pos < seg.writePos {
-		rec, raw, ok, err := readFrameAt(seg.file, pos)
+		rec, raw, diskN, ok, err := readFrameAt(seg.file, pos, l.dec())
 		if err != nil {
 			return fmt.Errorf("rescan %s at %d: %w", seg.path, pos, err)
 		}
@@ -1028,7 +1201,7 @@ func (l *FileLog) rebuildSegmentStateLocked(seg *segment, boundary int64) error 
 		if rec.Offset%sparseIndexInterval == 0 {
 			seg.index = append(seg.index, indexEntry{offset: rec.Offset, pos: pos})
 		}
-		pos += int64(len(raw))
+		pos += diskN
 	}
 	return nil
 }

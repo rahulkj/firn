@@ -77,6 +77,11 @@ type Broker struct {
 	sealAge         time.Duration
 	flushWindow     time.Duration
 	maxBatchBytes   int64
+	// ADR-011 (encryption at rest, follow-through): AES-256 key (32 bytes) when
+	// opted in via WithEncryptionKey; empty = plaintext. Frames written to
+	// partition + internal FileLogs are encrypted before hitting the segment
+	// files (see internal/log). Library default: plaintext (v0.4.0 behavior).
+	encKey []byte
 	// ADR-014 slice 4: opt-in flush window for __consumer_offsets and
 	// __queue_attempts only (never __audit/__api_keys/__federation*).
 	internalFlushWindow   time.Duration
@@ -146,7 +151,10 @@ func WithBlockSealing(d time.Duration) Option {
 
 // WithFlushWindow enables group commit (ADR-014): produce appends are
 // staged and flushed to the file in windows; a produce acks only after
-// its window flushes. Zero (default) keeps fsync-per-append semantics.
+// its window flushes. Zero (library default) keeps fsync-per-append
+// semantics; the shipped daemon now defaults to group commit via
+// -flush-window (2ms) and passes zero only when the operator opts out with
+// -flush-window=0.
 // maxBytes bounds the staged bytes per partition window (1 MiB default).
 func WithFlushWindow(d time.Duration, maxBytes int64) Option {
 	return func(b *Broker) { b.flushWindow, b.maxBatchBytes = d, maxBytes }
@@ -163,6 +171,16 @@ func WithFlushWindow(d time.Duration, maxBytes int64) Option {
 // preserves stock semantics exactly.
 func WithInternalFlushWindow(d time.Duration, maxBytes int64) Option {
 	return func(b *Broker) { b.internalFlushWindow, b.internalMaxBatchBytes = d, maxBytes }
+}
+
+// WithEncryptionKey opts the broker into at-rest encryption of its
+// partition logs and the internal topic logs it owns (ADR-011 D-011
+// follow-through; threat-model addendum 2026-12-01). Frames are encrypted
+// with AES-256-GCM (per-frame random nonce, stdlib-only) before being written
+// to segment files; reads authenticate and fail closed on tampering. Key must
+// be 32 bytes. Empty (default) keeps plaintext — v0.4.0 behavior.
+func WithEncryptionKey(key []byte) Option {
+	return func(b *Broker) { b.encKey = key }
 }
 
 // FederationHWM computes the advisory federation watermark for
@@ -264,6 +282,9 @@ func NewWithDir(reg *meta.Registry, dir string, opts ...Option) (*Broker, error)
 	internalLogs := map[string]*log.FileLog{}
 	for _, name := range InternalLogNames {
 		opts := []log.Option{}
+		if len(b.encKey) > 0 {
+			opts = append(opts, log.WithEncryptionKey(b.encKey))
+		}
 		if b.internalFlushWindow > 0 && (name == "__consumer_offsets" || name == "__queue_attempts") {
 			opts = append(opts, log.WithFlushWindow(b.internalFlushWindow), log.WithMaxBatchBytes(b.internalMaxBatchBytes))
 		}
@@ -538,6 +559,9 @@ func (b *Broker) partitionLogs(t meta.Topic) ([]partitionLog, error) {
 // logOptsFrom builds FileLog options from broker configuration.
 func logOptsFrom(b *Broker) []log.Option {
 	var opts []log.Option
+	if len(b.encKey) > 0 {
+		opts = append(opts, log.WithEncryptionKey(b.encKey))
+	}
 	if b.maxSegmentBytes > 0 {
 		opts = append(opts, log.WithMaxSegmentBytes(b.maxSegmentBytes))
 	}

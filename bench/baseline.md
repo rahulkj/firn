@@ -110,4 +110,21 @@ broker mutex as serializer for in-memory logs). The produce side already did
 this (ADR-014); the fetch side held the same broker-wide mutex across the read,
 serializing all consumers across partitions behind one mutex.
 
+## Re-run 2026-12-01 (group commit default-on; `-flush-window` now defaults to 2ms)
+
+Apple M3 Pro, darwin/arm64, 2026-12-01. Follows the shipped-default flip: `-flush-window` default `2ms` (group commit on); `-flush-window=0` opts out to fsync-per-append; `-internal-flush-window` unchanged (opt-in, default 0).
+
+Command: `go test -bench=BenchmarkProduceFlushWindow -benchmem -benchtime=3s ./bench/ -run=^$`
+
+| Benchmark | ns/op | B/op | allocs/op | Rate |
+|---|---|---|---|---|
+| Produce (durable, group-commit default: `-flush-window=2ms`, 1 MiB cap, 256 B payload) | 5,195 | 941 | 7 | **~192,507 msg/s** |
+| Produce (durable, fsync-per-append opt-out: `-flush-window=0`) | 2,860,236 | 350 | 3 | ~350 msg/s |
+
+Notes:
+
+- The windowed number is the shipped-default configuration; the fsync-per-append number is the explicit opt-out (`-flush-window=0`) and is unchanged from the 2026-11-13/12 measurements (~350 msg/s).
+- Prior windowed run (2026-11-13/14, ADR-014 slice 1): ~186k msg/s (256 in-flight producers); 2026-12-01 re-run: ~192.5k msg/s — same hardware class, fresh measurement after the default flip.
+- Fetch (128-record batch) unchanged at ~1.05M records/s; internal-topic window behavior unchanged (opt-in).
+
 ## Re-run 2026-11-13 (capacity check, v0.4.x, Apple M3 Pro, darwin/arm64)

@@ -16,7 +16,7 @@ Status: accepted · 2026-11-13 · delivered (v0.1.0) · amended 2026-11-14 (v0.5
 The `acks=1`/`acks=all` distinction in this ADR was aspirational v1 vocabulary; no acks knob exists in the code or proto, and none is planned for v0.5.0. What actually shipped:
 
 - Durability per-partition (ADR-007, v0.5.0 GA): a block is committed via quorum (`EntryBlockCommit`) once a majority holds it — replication composed with the local fsync model, not a rename of it.
-- Local produce acknowledgements are unchanged: an fsync on the caller's partition log (or, with `-flush-window`, that of the covering window). A produce is acknowledged before its block is replicated — the at-least-once, unsealed-tail window documented in ADR-007/005 applies on top.
+- Local produce acknowledgements are unchanged: an fsync on the caller's partition log or, by default, that of the covering group-commit window (ADR-014; `-flush-window=2ms` now default, `-flush-window=0` opts out). A produce is acknowledged before its block is replicated — the at-least-once, unsealed-tail window documented in ADR-007/005 applies on top.
 - Committed offsets in `__consumer_offsets`, monotonic unless reset — unchanged.
 - Exactly-once remains out of scope — unchanged.
 - Honest naming: there is no `acks=1` vs `acks=all` delivery contract to compare against other brokers' flag names; compare against durability windows and fence semantics, not against a nonexistent API surface.

@@ -5,7 +5,7 @@ Scope: Firn v0.5.0 (this repo) compared against Apache Kafka, Redpanda, Apache P
 Honesty box, read this first:
 
 - **This document is written by the project.** It is as objective as we could make it, but self-assessment bias is real; treat every "Firn wins" row as a claim to verify, not a conclusion.
-- **Firn is v0.5.0** from a single maintainer, with no production deployments outside this repo, a GA-but-single-region cluster mode, laptop-scale benchmarks (~350–500 msg/s durable produce by default — or ~186,000 msg/s with `-flush-window=2ms` — measured 2026-11-13/14 on an Apple M3 Pro), and a preview federation feature. Competitors below are million-hours-in-production systems. If you need a broker to run the business by, buy or self-host Kafka/Redpanda/Pulsar — or use a managed service.
+- **Firn is v0.5.0** from a single maintainer, with no production deployments outside this repo, a GA-but-single-region cluster mode, laptop-scale benchmarks (**~192,000 msg/s** durable produce by default (group commit, `-flush-window=2ms`; ~5.2 µs/op) — measured 2026-12-01 on an Apple M3 Pro; **~350 msg/s** with the `-flush-window=0` fsync-per-append opt-out), and a preview federation feature. Competitors below are million-hours-in-production systems. If you need a broker to run the business by, buy or self-host Kafka/Redpanda/Pulsar — or use a managed service.
 - Competitor facts below are from their public documentation as of 2026-11-13. Performance numbers for competitors are **vendor/community claims**, not independent measurements. Firn's numbers are measured; theirs are cited. Treat both accordingly.
 - Azure Event Hubs / Azure Service Bus are not included (insufficient verified data in this pass); they are comparable to Kinesis/SQS in the managed tier.
 
@@ -14,6 +14,15 @@ Honesty box, read this first:
 - **Fetch read path no longer broker-serialized (2026-11-16).** `Broker.Fetch` releases the broker-wide mutex before reading from a file-backed partition log (in-memory logs keep the broker mutex as their serializer). The produce side had already done this under ADR-014; the fetch side held the same mutex across the read, serializing consumers across partitions. New benchmark: `BenchmarkFetchParallel` (8 workers / 8 partitions, 100-record batches) added in the same pass; re-run numbers in `bench/baseline.md` (2026-11-16).
 - **New numbers (2026-11-16):** single-partition fetch of a 128-record batch ≈ **1.07M records/s** (~119.6 µs/op); 8-way concurrent fetch ≈ **185 µs/op** per 100-record batch (~5.4k batches/s aggregate). Durable produce ceiling is unchanged by this pass: **~350–500 msg/s** fsync/append default, **~186,000 msg/s** with `-flush-window=2ms` (ADR-014; measured 2026-11-13/14 on Apple M3 Pro).
 - No change to the fsync-bound durable produce number; the group-commit window (ADR-014) remains the throughput lever for the produce path.
+
+## Update — 2026-12-01 (group commit default-on)
+
+- **Shipped default flipped (2026-12-01):** `-flush-window` now defaults to `2ms` — group commit is **on by default** for user partition logs. `-flush-window=0` opts out to fsync-per-append; `-max-batch-bytes` defaults to 1 MiB whenever a window is active; `-internal-flush-window` remains opt-in (never default) for internal topics. Broker/library default (`flushWindow == 0`) unchanged; in-process brokers keep explicit semantics.
+- **New measured numbers (2026-12-01, Apple M3 Pro, darwin/arm64; `bench/baseline.md` re-run):**
+  - Durable produce, **default** windowed path: **~192k msg/s** (`BenchmarkProduceFlushWindow`; 2 ms window, 1 MiB cap, 256 B payload, ~5.2 µs/op) — vs **~350 msg/s** on the fsync-per-append opt-out (`-flush-window=0`).
+  - Competitor class reference: Redpanda/Kafka/NATS ~**1M+ msg/s/broker** — Firn's default-path ceiling is now ~5× below the top of that class, down from ~3 orders of magnitude at v0.5.0. The durability posture no longer leaves throughput on the table by default; the remaining gap is batching headroom (client-side batching in the hot path, larger windows), not fsync strategy.
+- Invariants unchanged under the default path (ADR-003 amended 2026-12-01 note; ADR-014 property tests cover the window: ack⇒durable, no-ack⇒no-visibility, atomic window visibility, monotonic allocation).
+- Cluster-mode numbers not re-measured this pass; per-node multiplication math (plan 007 slice 7) still pending.
 
 ## TL;DR verdict
 
@@ -64,7 +73,7 @@ Marks: ✅ full · ◐ partial/scoped · ❌ no · 💰 paid-tier only · — n/
 | Security defaults out of the box | ✅ bootstrap token, roles, mTLS mesh, audit always-on | ❌ (TLS/SASL/ACLs configured separately; no audit in Apache build) | ◐ auth off by default historically; audit = 💰 | ❌ (TLS/JWT you wire up; audit via contrib) | ◐ (TLS + plain/SCRAM you configure) | ◐ (TLS + NKeys; no audit) | ❌ (no auth if bound open; ACL since 6+) |
 | Audit log | ✅ built-in, append-only, every mode | ❌ 💰 (Confluent Platform) | ❌ 💰 (Enterprise) | ❌ contrib/OSS mirage | ◐ event emitters / management events | ❌ | ❌ |
 | Persisted state format / recoverability | ✅ CRC frames, torn-tail truncation, `kill -9` tested | ✅ battle-tested, snapshots + ISR | ✅ battle-tested | ✅ BookKeeper, battle-tested | ✅ battle-tested | ✅ battle-tested | ◐ (forks vary; RDB/AOF) |
-| Throughput (claimed, same class of hw) | ~350–500 msg/s produce (measured 2026-11-13, fsync/append, M3 Pro; no partition scaling) † | ~1M+ msg/s/broker (vendor/community) | ~1M+ msg/s/broker (vendor, C++) | ~1M+ msg/s/cluster (vendor) | ~50–100k msg/s/node (community) | ~100k–1M+ msg/s (vendor, small payloads) | ~100k–1M ops/s (memory-bound) |
+| Throughput (claimed, same class of hw) | **~192k msg/s** produce under the shipped default (`-flush-window=2ms`, group commit; measured 2026-12-01) — ~350–500 msg/s with the `-flush-window=0` fsync-per-append opt-out (measured 2026-11-13/2026-12-01; no partition scaling) † | ~1M+ msg/s/broker (vendor/community) | ~1M+ msg/s/broker (vendor, C++) | ~1M+ msg/s/cluster (vendor) | ~50–100k msg/s/node (community) | ~100k–1M+ msg/s (vendor, small payloads) | ~100k–1M ops/s (memory-bound) |
 | Operational complexity | **low** (one binary) | **high** (JVM, ISR, KRaft, partitions/ISR tuning) | low–medium (no JVM, but cluster ops) | **high** (brokers + bookies + ZK + tenants) | medium (Erlang, vhosts, quorum tuning) | low–medium | low (if Redis already run) |
 | Production maturity / community | ❌ zero users outside repo; v0.5.0 | ✅ massive, CNCF-adjacent, decades | ◐ real users, large community | ◐ real users (Yahoo/WeChat/etc.) | ✅ massive, decades | ✅ real users (many cloud-native stacks) | ✅ massive (as a database) |
 
@@ -127,7 +136,7 @@ Marks: ✅ full · ◐ partial/scoped · ❌ no · 💰 paid-tier only · — n/
 
 ## Where Firn loses, plainly
 
-- **Throughput**: ~350–500 msg/s produce (fsync, measured; no partition scaling) vs ~1M msg/s class for Kafka/Redpanda/NATS. Not a rounding error; a strategy.
+- **Throughput**: **~192k msg/s** produce under the shipped group-commit default (`-flush-window=2ms`, measured 2026-12-01) — down from **~350–500 msg/s** on the fsync-per-append default (measured 2026-11-13); the default flip closed the gap from ~3 orders of magnitude to ~5× vs the ~1M msg/s class of Kafka/Redpanda/NATS. The remaining gap is batching headroom (client-side batching in the hot path, larger windows), not the durability posture. Not a rounding error; a strategy.
 - **Commit path**: O(N²) in `__consumer_offsets` — every commit re-folds the internal offsets log (defect log †). Queue acks commit per message; sustained queue throughput degrades as the log grows.
 - **Exactly-once / transactions**: none. Kafka EOS, Pulsar dedup, Pub/Sub EOD and SQS FIFO all beat it for financial/dedup-critical flows.
 - **Cluster mode**: experimental, static membership, leader-affinity re-grants, unsealed-tail at-risk window, no rolling upgrade (restart window required).
@@ -160,7 +169,7 @@ For essentially every other scenario, pick the incumbents:
 
 ## What would change this verdict
 
-- A flush-window/group-commit ADR with property tests → 50–500x produce throughput, re-opens the throughput column.
+- ~~A flush-window/group-commit ADR with property tests → 50–500x produce throughput, re-opens the throughput column.~~ **Delivered (ADR-014) and now the shipped default (2026-12-01)** — durable produce moved from ~350–500 msg/s to ~**192k msg/s**. What would change the verdict now: real client-side batching in the hot path plus larger flush windows → pushing toward the ≥50k msg/s bar and the ~1M msg/s competitor class.
 - Fixing the `__consumer_offsets` per-commit re-fold (defect log †) → queue acks stop degrading quadratically; sustained queue throughput becomes fsync-bound, not commit-bound. A small, well-scoped internal change gated on human review.
 - GA cluster mode (dynamic membership, rolling upgrades, multi-AZ rebalance) → Kafka-class HA story.
 - A Kafka wire-protocol shim or first-class Schema Registry → ecosystem moat becomes addressable.

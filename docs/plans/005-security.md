@@ -10,11 +10,11 @@ Non-negotiables: storage/quorum diffs always human-reviewed; plan changes land h
 
 | Slice | Delivers | Review gate |
 |---|---|---|
-| 1 (**delivered 2026-11-13**, review pending) | **Secure-by-default + bootstrap token**: fail startup without a key (or `-allow-open-bootstrap`/`-dev`); one-time bootstrap token on stderr; `POST /apikeys` with that token creates the first key then token is void; `/healthz` only anonymous endpoint | API review (bootstrap path) — [GO/NO-GO smoke evidence below](#slice-1-evidence) |
-| 2 (**delivered 2026-11-13**) | **Mesh mTLS**: separate mesh gRPC listener; shared cluster CA required in cluster mode (provisioned once via `firn-cli mesh-ca init`, copied to each node), auto-provision single-node only; ReplicaService/QuorumService served only on the mesh port behind mTLS; public listener never exposes them | **mandatory (quorum transport + storage-adjacent)** — storage review pending |
+| 1 (**delivered 2026-11-13**, API review approved) | **Secure-by-default + bootstrap token**: fail startup without a key (or `-allow-open-bootstrap`/`-dev`); one-time bootstrap token on stderr; `POST /apikeys` with that token creates the first key then token is void; `/healthz` only anonymous endpoint | API review (bootstrap path) — approved; [GO/NO-GO smoke evidence below](#slice-1-evidence) |
+| 2 (**delivered 2026-11-13**) | **Mesh mTLS**: separate mesh gRPC listener; shared cluster CA required in cluster mode (provisioned once via `firn-cli mesh-ca init`, copied to each node), auto-provision single-node only; ReplicaService/QuorumService served only on the mesh port behind mTLS; public listener never exposes them | **mandatory (quorum transport + storage-adjacent)** — storage review approved |
 | 3 (**delivered 2026-11-13**) | **Classification tightening**: `/metrics` now requires viewer key by default; `-metrics-auth=false` escape hatch; HTTP hardening headers on admin/UI responses (CSP, XFO, Referrer-Policy, no-store); `/ui/` unchanged behavior (already keyed) | API review |
 | 4 (**delivered 2026-11-13**) | **Rate limiting everywhere**: `-anon-rate` global per-IP sliding window on unauth endpoints; per-key `allowed_ips` CIDR allowlist persisted in `__api_keys`; refusals audit-recorded in **all** modes | API review |
-| 5 (**delivered 2026-11-13 — pending storage review**) | **Storage private**: data dir `0700`/files `0600` enforced at open (warn+continue only under `-dir-mode-check=false`); `-audit-max-bytes` rotation; audit always wired; `authz-refused` always recorded | **mandatory (storage-adjacent)** |
+| 5 (**delivered 2026-11-13 — storage review approved**) | **Storage private**: data dir `0700`/files `0600` enforced at open (warn+continue only under `-dir-mode-check=false`); `-audit-max-bytes` rotation; audit always wired; `authz-refused` always recorded | **mandatory (storage-adjacent)** — approved |
 | 6 (**delivered 2026-11-13 — pending CI verification**) | **Distribution hardening**: SBOM (`syft`), cosign-signature of release tarballs, `grype` fail-on-critical CI gate; release notes; install/config docs updated; migration guide v0.3→v0.4 | docs review |
 | 7 (**delivered 2026-11-13**) | **Browser session auth for `/ui/`** (ADR-013 Slice C): `POST /ui/session` exchanges a bearer (or existing valid session cookie) for an HttpOnly, SameSite=Strict, `Path=/ui/` cookie (12h expiry; `Secure` on TLS/proxied-TLS requests); `/ui/*` accepts the cookie in addition to bearer; `DELETE /ui/session` revokes; sessions are in-memory (restart = sign-out) and re-verify the underlying key on every request, so revoking a key kills its sessions immediately; grant/revoke audit-recorded; federation-scoped keys cannot mint sessions | API review (auth-adjacent) |
 
@@ -74,6 +74,6 @@ Non-negotiables: storage/quorum diffs always human-reviewed; plan changes land h
 ## Open items (tracked, not blocking)
 
 - `-mesh-ca-bundle`/`-mesh-ca-key` operator-managed CA flow — details deferred to slice 2 implementation; default self-generated CA ships.
-- Encryption at rest (ADR-011 D-011) — ADR-012 candidate, not this plan.
+- Encryption at rest (ADR-011 D-011) — **shipped 2026-12-01** (opt-in, AES-256-GCM per frame, `-encryption-key-file`; see ADR-021). Remaining: KMS/HSM envelope encryption, automated key rotation, topics.json/quorum metadata encryption.
 - mTLS for federation: **decided already (ADR-010 + 011 D-009)** — no further work needed beyond what federation plan 004 covers.
 - Key rotation UX — out of scope for v1 here; operator rotates via create+revoke.
